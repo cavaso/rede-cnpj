@@ -4,8 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Grafo Interativo com Gemini</title>
-  <!-- script src="https://cdn.jsdelivr.net/npm/vivagraphjs@0.12.0/dist/vivagraph.min.js"></script> -->
-  <script type="text/javascript" src="/static/vivagraph/vivagraph.js"></script>
+  <!--<script src="https://cdn.jsdelivr.net/npm/vivagraphjs@0.12.0/dist/vivagraph.min.js"></script> -->
+  <script type="text/javascript" src="/static/vivagraph/vivagraph.js"></script> 
+  <!-- script type="text/javascript" src="/static/libs/texto2grafo.js"></script> -->
   <style>
     * {
       box-sizing: border-box;
@@ -141,13 +142,16 @@
         <option value="gemini-3.1-pro-preview">gemini-3.1-pro-preview (Pro Preview)</option>
       </select>
 
-      <label for="texto">Texto de entrada para gerar Gráfico</label>
-      <textarea id="texto">Era uma vez uma Tartaruga que queria conhecer o mundo. Confiou este seu desejo a dois Patos que viviam perto dela, numa lagoa. Um belo dia, a lagoa secou e os Patos prepararam-se para partir. Antes, porém, foram despedir-se da sua amiga e fizeram-lhe um convite: — Se quiseres, podes vir conhecer o mundo connosco. Cada um de nós segura a ponta de um ramo e tu agarras-te bem a ele com a boca. Assim, ficarás em segurança e poderás ver, lá do alto, cidades e reinos maravilhosos. A Tartaruga nem pensou duas vezes: aceitou o convite e, esse mesmo dia, partiram todos à aventura. Sobrevoaram aldeias, cidades e reinos de encantar. Quando passavam por cima de um campo, os camponeses admiraram-se com o que viram e gritaram:
-— Vejam! Vejam! Uma Tartaruga a voar!
-— Como sou extraordinária! — gritou a Tartaruga cheia de orgulho.
-Porém, assim abriu a boca, largou o ramo e estatelou-se no chão</textarea>
+      <label for="tipoComando-select" title='Define o "prompt" utilizado na consulta a IA'>Tipo Comando:</label><br>
+      <select id="tipoComando-select" class="ajs-input comando-select">
+          <option value="analise" title="O prompt pedirá analise do texto fornecido e gerará o gráfico a partir dos itens existentes.">Analisar o texto de entrada para gráfico</option>
+          <option value="consulta" selected title="O prompt pedirá uma consulta primeiro na IA e depois gerará o gráfico. Dica: especifique uma quantidade de itens/fatos/pessoas no resultado." >Fazer consulta e gerar gráfico</option>
+      </select>
 
-      <button id="btnGerar" type="button" onclick="gerarGrafoAgora()">Extrair e Renderizar Grafo</button>
+      <label for="texto">Texto de entrada para gerar Gráfico</label>
+      <textarea id="texto">Pesquise informações sobre o Banco do Brasil e suas 10 principais empresas relacionadas</textarea>
+
+      <button id="btnGerar" type="button" onclick="tg_gerarGrafoAgora(true)">Extrair e Renderizar Grafo</button>
       <div class="status" id="status">Carregando script...</div>
 
       <label>JSON Extraído (Node → Edge → Node)</label>
@@ -155,7 +159,7 @@ Porém, assim abriu a boca, largou o ramo e estatelou-se no chão</textarea>
 
       
       <button id="btnCopiar" type="button" onclick="copiarParaAreaTransferencia()" title="Clique para copiar o gráfico e depois cole (CTRL+V) em uma tela da RedeCNPJ">Copiar Gráfico</button>
-      
+
       <button id="btnSalvar" type="button" onclick="salvarJsonAgora()" title="Salvar o arquivo json. Este poderá ser carregado na RedeCNPJ">Salvar JSON</button>
     </div>
 
@@ -172,21 +176,10 @@ Porém, assim abriu a boca, largou o ramo e estatelou-se no chão</textarea>
 
   <script>
     var SVG_NS = "http://www.w3.org/2000/svg";
-    var cacheImagensWiki = {};
+    //var cacheImagensWiki = {};
     var graph = null;
     var graphics = null;
     var rendererAtual = null;
-
-    function setStatus(msg) {
-      var el = document.getElementById("status");
-      if (el) {
-        el.textContent = msg;
-      }
-    }
-
-    window.onerror = function (message, source, lineno) {
-      setStatus("Erro JS (linha " + lineno + "): " + message);
-    };
 
     function criarSvgEl(tag, attrs) {
       var el = document.createElementNS(SVG_NS, tag);
@@ -198,223 +191,6 @@ Porém, assim abriu a boca, largou o ramo e estatelou-se no chão</textarea>
         }
       }
       return el;
-    }
-
-    function atualizarTituloEResumo(dadosGrafo) {
-      var elTitulo = document.getElementById("resultado-titulo");
-      var elResumo = document.getElementById("resultado-resumo");
-      if (elTitulo) {
-        var t = dadosGrafo && dadosGrafo.titulo ? String(dadosGrafo.titulo).trim() : "";
-        elTitulo.textContent = t || "Sem título";
-      }
-      if (elResumo) {
-        var r = dadosGrafo && dadosGrafo.resumo ? String(dadosGrafo.resumo).trim() : "";
-        elResumo.textContent = r || "Resumo não disponível.";
-      }
-    }
-
-    var nodeSchema = {
-      type: "OBJECT",
-      properties: {
-        id: { type: "STRING", description: "ID único em snake_case" },
-        label: { type: "STRING", description: "Nome legível da entidade" },
-        tipo: { type: "STRING", description: "Categoria: pessoa física, pessoa jurídica, empresa, instituição, agente político, objeto, local, notícia, etc." },
-        contexto: { type: "STRING", description: "Contexto: explicação do objeto no texto e destaca fatos principais relacionados a esse objeto" }
-      },
-      required: ["id", "label", "tipo", "contexto"]
-    };
-
-    var edgeSchema = {
-      type: "OBJECT",
-      properties: {
-        id: { type: "STRING", description: "ID único da aresta" },
-        source: { type: "STRING", description: "ID do nó de origem" },
-        target: { type: "STRING", description: "ID do nó de destino" },
-        label: { type: "STRING", description: "Rótulo curto da relação" },
-        contexto: { type: "STRING", description: "Contexto: explicação do vínculo entre os objetos relacionados no edge" }
-      },
-      required: ["id", "source", "target", "label", "contexto"]
-    };
-
-    var grafoResponseSchema = {
-      type: "OBJECT",
-      properties: {
-        titulo: { type: "STRING", description: "Título curto e objetivo para o texto fornecido" },
-        resumo: { type: "STRING", description: "Resumo do texto em exatamente um único parágrafo" },
-        nodes: { type: "ARRAY", items: nodeSchema },
-        edges: { type: "ARRAY", items: edgeSchema }
-      },
-      required: ["titulo", "resumo", "nodes", "edges"]
-    };
-
-    function converte2Rede(graphObj) {
-      var lno = [];
-      var lligacao = [];
-      var dicId = {};
-      var nodes = (graphObj && graphObj.nodes) || [];
-      var edges = (graphObj && graphObj.edges) || [];
-
-      for (var i = 0; i < nodes.length; i++) {
-        var k = nodes[i];
-        dicId[k.id] = "ID_" + k.label;
-        lno.push({
-          id: "ID_" + k.label,
-          __contexto: k.contexto,
-          __tipo: k.tipo,
-          imagem: k.imageUrl || null
-        });
-      }
-      for (var j = 0; j < edges.length; j++) {
-        var e = edges[j];
-        lligacao.push({
-          origem: dicId[e.source],
-          destino: dicId[e.target],
-          label: e.label,
-          __contexto: e.contexto
-        });
-      }
-      return {
-        titulo: (graphObj && graphObj.titulo) || "",
-        resumo: (graphObj && graphObj.resumo) || "",
-        no: lno,
-        ligacao: lligacao
-      };
-    }
-
-    async function buscarImagemWikipedia(nomeNo) {
-      var termoLimpo = String(nomeNo || "")
-        .replace(/\b(S\.A\.|S\/A|Ltda\.?|ME|EPP|EIRELI)\b/gi, "")
-        .replace(/\(.*?\)/g, "")
-        .trim();
-
-      if (!termoLimpo) return null;
-      if (Object.prototype.hasOwnProperty.call(cacheImagensWiki, termoLimpo)) {
-        return cacheImagensWiki[termoLimpo];
-      }
-
-      var dominios = ["pt.wikipedia.org", "en.wikipedia.org"];
-      for (var i = 0; i < dominios.length; i++) {
-        var dominio = dominios[i];
-        try {
-          var url =
-            "https://" + dominio + "/w/api.php?action=query&format=json&origin=*" +
-            "&generator=search&gsrsearch=" + encodeURIComponent(termoLimpo) +
-            "&gsrlimit=1&prop=pageimages&piprop=original";
-
-          var resp = await fetch(url);
-          if (!resp.ok) continue;
-
-          var dados = await resp.json();
-          var pages = dados && dados.query && dados.query.pages;
-          if (pages) {
-            var keys = Object.keys(pages);
-            if (keys.length > 0) {
-              var primeiraPagina = pages[keys[0]];
-              var originalUrl = primeiraPagina && primeiraPagina.original && primeiraPagina.original.source
-                ? primeiraPagina.original.source
-                : null;
-              if (originalUrl) {
-                cacheImagensWiki[termoLimpo] = originalUrl;
-                return originalUrl;
-              }
-            }
-          }
-        } catch (err) {
-          // Ignora falha individual na Wikipédia
-        }
-      }
-
-      cacheImagensWiki[termoLimpo] = null;
-      return null;
-    }
-
-    async function enriquecerNosComImagens(nodes) {
-      var lista = Array.isArray(nodes) ? nodes : [];
-      var resultados = [];
-      for (var i = 0; i < lista.length; i++) {
-        var node = lista[i];
-        var imageUrl = node.imageUrl || null;
-        if (!imageUrl) {
-          imageUrl = await buscarImagemWikipedia(node.label || node.id);
-        }
-        var copia = {};
-        for (var prop in node) {
-          if (Object.prototype.hasOwnProperty.call(node, prop)) {
-            copia[prop] = node[prop];
-          }
-        }
-        copia.imageUrl = imageUrl;
-        resultados.push(copia);
-      }
-      return resultados;
-    }
-
-    async function chamarGemini(url, texto, usarSchema) {
-      var prompt =
-        "Analise o texto abaixo e extraia os relacionamentos no esquema node -> edge -> node, além de um título e um resumo.\n" +
-        "Regras:\n" +
-        "1. 'titulo': crie um título curto e claro para o texto.\n" +
-        "2. 'resumo': escreva um resumo fiel do texto em exatamente UM parágrafo (sem quebras de linha).\n" +
-        "3. Cada nó deve ter 'id' único em snake_case, 'label' curto, 'tipo' (ex.: pessoa física, pessoa jurídica, entidade, empresa, objeto) e 'contexto' (explica a importância do objeto no texto).\n" +
-        "4. Cada aresta ('edge') deve ter 'id', 'source', 'target', 'label' curto (máx. 3 palavras) e 'contexto' (explica o vínculo entre source e target).\n" +
-        "5. Garanta que todo 'source' e 'target' das arestas exista na lista 'nodes'.\n" +
-        "6. Retorne APENAS JSON válido no formato {\"titulo\": \"...\", \"resumo\": \"...\", \"nodes\": [...], \"edges\": [...]}.\n\n" +
-        "Texto:\n\"\"\"" + texto + "\"\"\"";
-
-      var generationConfig = {
-        temperature: 0.1,
-        responseMimeType: "application/json"
-      };
-      if (usarSchema) {
-        generationConfig.responseSchema = grafoResponseSchema;
-      }
-
-      var response = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: generationConfig
-        })
-      });
-
-      if (!response.ok) {
-        var detalhe = await response.text();
-        var err = new Error("Erro HTTP " + response.status + ": " + detalhe);
-        err.status = response.status;
-        throw err;
-      }
-
-      var data = await response.json();
-      var parts = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
-      var jsonText = parts && parts[0] && parts[0].text ? parts[0].text : "";
-      if (!jsonText) {
-        throw new Error("Resposta vazia do modelo.");
-      }
-
-      var limpo = jsonText.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
-      return JSON.parse(limpo);
-    }
-
-    async function extrairGrafoComGemini(texto, apiKey, modelo) {
-      var modeloEscolhido = modelo || "gemini-3.1-flash-lite";
-      var url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(modeloEscolhido) + ":generateContent?key=" + encodeURIComponent(apiKey);
-      try {
-        return await chamarGemini(url, texto, true);
-      } catch (err) {
-        if (err && (err.status === 400 || err.status === 404)) {
-          return await chamarGemini(url, texto, false);
-        }
-        throw err;
-      }
-    }
-
-    function corPorTipo(tipo) {
-      var t = String(tipo || "").toLowerCase();
-      if (t.indexOf("pessoa jurídica") !== -1 || t.indexOf("instituição") !== -1) return "blue";
-      if (t.indexOf("objeto") !== -1) return "green";
-      if (t.indexOf("pessoa") !== -1 || t.indexOf("agente") !== -1) return "yellow";
-      return "orange";
     }
 
     function renderizarComVivaGraph(dadosGrafo) {
@@ -657,65 +433,26 @@ Porém, assim abriu a boca, largou o ramo e estatelou-se no chão</textarea>
       window.URL.revokeObjectURL(url);
     }
 
-    window.gerarGrafoAgora = async function () {
-      var btnGerar = document.getElementById("btnGerar");
-      var apiKeyInput = document.getElementById("apiKey");
-      var textoInput = document.getElementById("texto");
-      var modelSelect = document.getElementById("model-select");
-      var saidaJson = document.getElementById("saidaJson");
-
-      var apiKey = apiKeyInput ? apiKeyInput.value.trim() : "";
-      var texto = textoInput ? textoInput.value.trim() : "";
-      var model = modelSelect ? modelSelect.value : "gemini-3.1-flash-lite";
-
-      if (!apiKey) {
-        setStatus("Informe sua GEMINI_API_KEY antes de clicar.");
-        return;
+    function tg_atualizarTituloEResumo(dadosGrafo) {
+      var elTitulo = document.getElementById("resultado-titulo");
+      var elResumo = document.getElementById("resultado-resumo");
+      if (elTitulo) {
+        var t = dadosGrafo && dadosGrafo.titulo ? String(dadosGrafo.titulo).trim() : "";
+        elTitulo.textContent = t || "Sem título";
       }
-      if (!texto) {
-        setStatus("Digite um texto para analisar.");
-        return;
+      if (elResumo) {
+        var r = dadosGrafo && dadosGrafo.resumo ? String(dadosGrafo.resumo).trim() : "";
+        elResumo.textContent = r || "Resumo não disponível.";
       }
+    }
 
-      if (btnGerar) btnGerar.disabled = true;
-      setStatus("Extraindo entidades, título e resumo com " + model + "...");
-
-      try {
-        var grafoObj = await extrairGrafoComGemini(texto, apiKey, model);
-        atualizarTituloEResumo(grafoObj);
-
-        setStatus("Buscando imagens originais (80x80px) na Wikipédia...");
-        var nosComImagem = await enriquecerNosComImagens(grafoObj.nodes || []);
-        var grafoEnriquecido = {
-          titulo: grafoObj.titulo || "",
-          resumo: grafoObj.resumo || "",
-          nodes: nosComImagem,
-          edges: grafoObj.edges || []
-        };
-
-        if (saidaJson) {
-          saidaJson.textContent = JSON.stringify(converte2Rede(grafoEnriquecido), null, 2);
-        }
-
-        renderizarComVivaGraph(grafoEnriquecido);
-
-        var qtdImagens = 0;
-        for (var i = 0; i < nosComImagem.length; i++) {
-          if (nosComImagem[i].imageUrl) qtdImagens++;
-        }
-        setStatus("Grafo gerado: " + nosComImagem.length + " nós (" + qtdImagens + " com imagem original 80x80px) e " + grafoEnriquecido.edges.length + " conexões.");
-      } catch (err) {
-        setStatus("Erro: " + (err && err.message ? err.message : String(err)));
-      } finally {
-        if (btnGerar) btnGerar.disabled = false;
-      }
-    };
+    //window.gerarGrafoAgora = tg_gerarGrafoAgora;
 
     window.salvarJsonAgora = function () {
       var saidaJson = document.getElementById("saidaJson");
       var textojson = saidaJson ? saidaJson.textContent : "{}";
       saveTextAsFile(textojson, "texto_grafo.json", { type: "application/json" });
-      setStatus("Arquivo json salvo.");
+      tg_setStatus("Arquivo json salvo.");
     };
 
     function copiarParaAreaTransferencia() {
@@ -723,15 +460,342 @@ Porém, assim abriu a boca, largou o ramo e estatelou-se no chão</textarea>
       localStorage.setItem('clipboard', textojson);
       navigator.clipboard.writeText(textojson)
       .then(() => {
-        setStatus("json foi salvo para a área de transferência.");
+        tg_setStatus("json foi salvo para a área de transferência.");
       })      
       .catch((error) => {
-        setStatus("O json não foi copiado.");
+        tg_setStatus("O json não foi copiado.");
         });
     }
 
 
-    setStatus("Pronto para gerar.");
+    tg_setStatus("Pronto para gerar.");
   </script>
+
+
+
+
+  <!-- texto2grafo.js -->
+  <script>
+    var cacheImagensWiki = {};
+
+    var nodeSchema = {
+      type: "OBJECT",
+      properties: {
+        id: { type: "STRING", description: "ID único em snake_case" },
+        label: { type: "STRING", description: "Nome legível da entidade" },
+        tipo: { type: "STRING", description: "Categoria: pessoa física, pessoa jurídica, empresa, instituição, agente político, objeto, local, notícia, etc." },
+        contexto: { type: "STRING", description: "Contexto: explicação do objeto no texto e destaca fatos principais relacionados a esse objeto" }
+      },
+      required: ["id", "label", "tipo", "contexto"]
+    };
+
+    var edgeSchema = {
+      type: "OBJECT",
+      properties: {
+        id: { type: "STRING", description: "ID único da aresta" },
+        source: { type: "STRING", description: "ID do nó de origem" },
+        target: { type: "STRING", description: "ID do nó de destino" },
+        label: { type: "STRING", description: "Rótulo curto da relação" },
+        contexto: { type: "STRING", description: "Contexto: explicação do vínculo entre os objetos relacionados no edge" }
+      },
+      required: ["id", "source", "target", "label", "contexto"]
+    };
+
+    var grafoResponseSchema = {
+      type: "OBJECT",
+      properties: {
+        titulo: { type: "STRING", description: "Título curto e objetivo para o texto fornecido" },
+        resumo: { type: "STRING", description: "Resumo do texto em exatamente um único parágrafo" },
+        nodes: { type: "ARRAY", items: nodeSchema },
+        edges: { type: "ARRAY", items: edgeSchema }
+      },
+      required: ["titulo", "resumo", "nodes", "edges"]
+    };
+
+    function converte2Rede(graphObj) {
+      var lno = [];
+      var lligacao = [];
+      var dicId = {};
+      var nodes = (graphObj && graphObj.nodes) || [];
+      var edges = (graphObj && graphObj.edges) || [];
+
+      for (var i = 0; i < nodes.length; i++) {
+        var k = nodes[i];
+        dicId[k.id] = "ID_" + k.label;
+        lno.push({
+          id: "ID_" + k.label,
+          descricao:'',
+          __contexto: k.contexto,
+          __tipo: k.tipo,
+          imagem: k.imageUrl || null
+        });
+      }
+      for (var j = 0; j < edges.length; j++) {
+        var e = edges[j];
+        lligacao.push({
+          origem: dicId[e.source],
+          destino: dicId[e.target],
+          label: e.label,
+          __contexto: e.contexto
+        });
+      }
+      return {
+        titulo: (graphObj && graphObj.titulo) || "",
+        resumo: (graphObj && graphObj.resumo) || "",
+        no: lno,
+        ligacao: lligacao
+      };
+    }
+
+    async function buscarImagemWikipedia(nomeNo) {
+      var termoLimpo = String(nomeNo || "")
+        .replace(/\b(S\.A\.|S\/A|Ltda\.?|ME|EPP|EIRELI)\b/gi, "")
+        .replace(/\(.*?\)/g, "")
+        .trim();
+
+      if (!termoLimpo) return null;
+      if (Object.prototype.hasOwnProperty.call(cacheImagensWiki, termoLimpo)) {
+        return cacheImagensWiki[termoLimpo];
+      }
+
+      var dominios = ["pt.wikipedia.org", "en.wikipedia.org"];
+      for (var i = 0; i < dominios.length; i++) {
+        var dominio = dominios[i];
+        try {
+          var url =
+            "https://" + dominio + "/w/api.php?action=query&format=json&origin=*" +
+            "&generator=search&gsrsearch=" + encodeURIComponent(termoLimpo) +
+            "&gsrlimit=1&prop=pageimages&piprop=original";
+
+          var resp = await fetch(url);
+          if (!resp.ok) continue;
+
+          var dados = await resp.json();
+          var pages = dados && dados.query && dados.query.pages;
+          if (pages) {
+            var keys = Object.keys(pages);
+            if (keys.length > 0) {
+              var primeiraPagina = pages[keys[0]];
+              var originalUrl = primeiraPagina && primeiraPagina.original && primeiraPagina.original.source
+                ? primeiraPagina.original.source
+                : null;
+              if (originalUrl) {
+                originalUrl = originalUrl.split('?')[0];
+                var extensao = originalUrl.split('.').reverse()[0];
+                if (!['jpeg', 'jpg', 'png', 'svg'].includes(extensao)) {
+                  continue;
+                }
+                //if (['webm'].includes(originalUrl.split('.').reverse()[0])) { //webm não é exibido em svg
+                //  continue;
+                //}
+                cacheImagensWiki[termoLimpo] = originalUrl;
+                return originalUrl;
+              }
+            }
+          }
+        } catch (err) {
+          // Ignora falha individual na Wikipédia
+        }
+      }
+
+      cacheImagensWiki[termoLimpo] = null;
+      return null;
+    }
+
+    async function enriquecerNosComImagens(nodes) {
+      var lista = Array.isArray(nodes) ? nodes : [];
+      var resultados = [];
+      document.body.style.cursor = 'wait';
+      for (var i = 0; i < lista.length; i++) {
+        var node = lista[i];
+        var imageUrl = node.imageUrl || null;
+        if (!imageUrl) {
+          imageUrl = await buscarImagemWikipedia(node.label || node.id);
+        }
+        var copia = {};
+        for (var prop in node) {
+          if (Object.prototype.hasOwnProperty.call(node, prop)) {
+            copia[prop] = node[prop];
+          }
+        }
+        copia.imageUrl = imageUrl;
+        resultados.push(copia);
+      }
+      document.body.style.cursor = 'default';
+      return resultados;
+    }
+
+    async function chamarGemini(url, texto, usarSchema, tipoComando='analise') {
+      var prompt =
+        "Analise o TEXTO abaixo e extraia os relacionamentos no esquema node -> edge -> node, além de um título e um resumo.\n" +
+        "Regras:\n" +
+        "1. 'titulo': crie um título curto e claro para o TEXTO.\n" +
+        "2. 'resumo': escreva um resumo fiel do TEXTO em exatamente UM parágrafo (sem quebras de linha).\n" +
+        "3. Cada nó deve ter 'id' único em snake_case, 'label' curto, 'tipo' (ex.: pessoa física, pessoa jurídica, entidade, empresa, objeto) e 'contexto' (explica a importância do objeto no TEXTO).\n" +
+        "4. Cada aresta ('edge') deve ter 'id', 'source', 'target', 'label' curto (máx. 3 palavras) e 'contexto' (explica o vínculo entre source e target).\n" +
+        "5. Garanta que todo 'source' e 'target' das arestas exista na lista 'nodes'.\n" +
+        "6. Retorne APENAS JSON válido no formato {\"titulo\": \"...\", \"resumo\": \"...\", \"nodes\": [...], \"edges\": [...]}.\n\n" +
+        "TEXTO:\n\"\"\"" + texto + "\"\"\"";
+
+      if (tipoComando=='consulta') prompt =
+        "Faça a consulta especificada no TEXTO abaixo e a partir do RESULTADO da consulta e extraia os relacionamentos no esquema node -> edge -> node, além de um título e um resumo.\n" +
+        "Regras:\n" +
+        "1. 'titulo': crie um título curto e claro para o texto.\n" +
+        "2. 'resumo': escreva um resumo fiel do RESULTADO em exatamente UM parágrafo (sem quebras de linha).\n" +
+        "3. Cada nó deve ter 'id' único em snake_case, 'label' curto, 'tipo' (ex.: pessoa física, pessoa jurídica, entidade, empresa, objeto) e 'contexto' (explica a importância do objeto no RESULTADO).\n" +
+        "4. Cada aresta ('edge') deve ter 'id', 'source', 'target', 'label' curto (máx. 3 palavras) e 'contexto' (explica o vínculo entre source e target).\n" +
+        "5. Garanta que todo 'source' e 'target' das arestas exista na lista 'nodes'.\n" +
+        "6. Retorne APENAS JSON válido no formato {\"titulo\": \"...\", \"resumo\": \"...\", \"nodes\": [...], \"edges\": [...]}.\n\n" +
+        "TEXTO:\n\"\"\"" + texto + "\"\"\"";
+
+      var generationConfig = {
+        temperature: 0.1,
+        responseMimeType: "application/json"
+      };
+      if (usarSchema) {
+        generationConfig.responseSchema = grafoResponseSchema;
+      }
+      document.body.style.cursor = 'wait';
+      var response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: generationConfig
+        })
+      });
+      document.body.style.cursor = 'default';
+
+      if (!response.ok) {
+        var detalhe = await response.text();
+        var err = new Error("Erro HTTP " + response.status + ": " + detalhe);
+        err.status = response.status;
+        throw err;
+      }
+
+      var data = await response.json();
+      var parts = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
+      var jsonText = parts && parts[0] && parts[0].text ? parts[0].text : "";
+      if (!jsonText) {
+        throw new Error("Resposta vazia do modelo.");
+      }
+
+      var limpo = jsonText.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+      return JSON.parse(limpo);
+    }
+
+    async function extrairGrafoComGemini(texto, apiKey, modelo, tipoComando) {
+      var modeloEscolhido = modelo || "gemini-3.1-flash-lite";
+      var url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(modeloEscolhido) + ":generateContent?key=" + encodeURIComponent(apiKey);
+      try {
+        return await chamarGemini(url, texto, true, tipoComando);
+      } catch (err) {
+        if (err && (err.status === 400 || err.status === 404)) {
+          return await chamarGemini(url, texto, false, tipoComando);
+        }
+        throw err;
+      }
+    }
+
+    function corPorTipo(tipo) {
+      var t = String(tipo || "").toLowerCase();
+      if (t.indexOf("pessoa jurídica") !== -1 || t.indexOf("instituição") !== -1) return "blue";
+      if (t.indexOf("objeto") !== -1) return "green";
+      if (t.indexOf("pessoa") !== -1 || t.indexOf("agente") !== -1) return "yellow";
+      return "orange";
+    }
+
+    function tg_setStatus(msg) {
+      var el = document.getElementById("status");
+      if (el) {
+        el.textContent = msg;
+      }
+    }
+
+    window.tg_gerarGrafoAgora = async function (bpaginaHTML) {
+      tg_setStatus('processando');
+      
+      window.onerror = function (message, source, lineno) {
+        tg_setStatus("Erro JS (linha " + lineno + "): " + message);
+      }; 
+      var btnGerar = document.getElementById("btnGerar");
+      var apiKeyInput = document.getElementById("apiKey");
+      var textoInput = document.getElementById("texto");
+      var modelSelect = document.getElementById("model-select");
+      var saidaJson = document.getElementById("saidaJson");
+      var tipoComandoSelect = document.getElementById("tipoComando-select");
+
+      var apiKey = apiKeyInput ? apiKeyInput.value.trim() : "";
+      var texto = textoInput ? textoInput.value.trim() : "";
+      var model = modelSelect ? modelSelect.value : "gemini-3.1-flash-lite";
+      var tipoComando = tipoComandoSelect? tipoComandoSelect.value: "analise";
+
+      if (!apiKey) {
+        tg_setStatus("Informe sua GEMINI_API_KEY antes de clicar.");
+        return;
+      }
+      if (!texto) {
+        tg_setStatus("Digite um texto para analisar.");
+        return;
+      }
+
+
+      if (btnGerar) btnGerar.disabled = true;
+      if (bpaginaHTML) {
+        tg_setStatus("Extraindo entidades, título e resumo com " + model + "...");
+      } else {
+        tg_setStatus("Processando entrada com " + model + "...");
+      }
+
+      try {
+        var grafoObj = await extrairGrafoComGemini(texto, apiKey, model, tipoComando);
+        if (bpaginaHTML) {
+          tg_atualizarTituloEResumo(grafoObj);
+        }
+        tg_setStatus("Buscando imagens originais (80x80px) na Wikipédia...");
+        var nosComImagem = await enriquecerNosComImagens(grafoObj.nodes || []);
+
+        if (!bpaginaHTML && grafoObj.titulo)  { // se for na tela da redecnpj, inclui título como um nó ligado ao primeiro item
+          nosComImagem.push({id:grafoObj.titulo, label:grafoObj.titulo, contexto:grafoObj.resumo || "", imageUrl:'angle-double-right.png'});
+          grafoObj.edges.push({id:'principal', source:grafoObj.titulo, target:nosComImagem[0].id, contexto:'', label:''});
+        }
+        var grafoEnriquecido = {
+          titulo: grafoObj.titulo || "",
+          resumo: grafoObj.resumo || "",
+          nodes: nosComImagem,
+          edges: grafoObj.edges || []
+        };
+
+
+        if (bpaginaHTML) {
+          renderizarComVivaGraph(grafoEnriquecido);
+          if (saidaJson) {
+            saidaJson.textContent = JSON.stringify(converte2Rede(grafoEnriquecido), null, 2);
+          }
+        } else {
+          gp.jsonTexto2Grafo = converte2Rede(grafoEnriquecido);
+        }
+        
+
+        var qtdImagens = 0;
+        for (var i = 0; i < nosComImagem.length; i++) {
+          if (nosComImagem[i].imageUrl) qtdImagens++;
+        }
+        if (bpaginaHTML) {
+          tg_setStatus("Grafo gerado: " + nosComImagem.length + " nós (" + qtdImagens + " com imagem original) e " + grafoEnriquecido.edges.length + " conexões.");
+        } else {
+          tg_setStatus("O Grafo a partir do texto foi processado: " + nosComImagem.length + " nós (" + qtdImagens + " com imagem original) e " + grafoEnriquecido.edges.length + " conexões. Clique OK para inserir.");
+        }
+        
+      } catch (err) {
+        tg_setStatus("Erro: " + (err && err.message ? err.message : String(err)));
+      } finally {
+        if (btnGerar) btnGerar.disabled = false;
+      }
+      window.error = null;
+    };
+  </script>
+
+
 </body>
 </html>
